@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
-import { ArrowRight, Calendar, ChevronDown, ChevronUp, Newspaper, Paperclip } from 'lucide-react';
+import { Calendar, ChevronDown, ChevronUp, Newspaper } from 'lucide-react';
 import type { NewsItem } from '../types/school';
 import { GENTLE_EASE, Reveal } from './Reveal';
 import { SafeImage } from './SafeImage';
@@ -53,14 +53,14 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
 
         {/* Стан завантаження, порожній стан або сітка новин */}
         {isLoading ? (
-          <div className="grid md:grid-cols-3 gap-6 sm:gap-8">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
             {[1, 2, 3].map((idx) => (
               <div
                 key={idx}
                 className="bg-offwhite rounded-2xl border border-slate-200/80 overflow-hidden animate-pulse"
               >
-                <div className="h-48 bg-slate-200/70" />
-                <div className="p-6 space-y-3">
+                <div className="aspect-[4/3] bg-slate-200/70" />
+                <div className="p-5 space-y-2.5">
                   <div className="h-3 w-24 bg-slate-200 rounded" />
                   <div className="h-5 w-4/5 bg-slate-200 rounded" />
                   <div className="h-4 w-full bg-slate-200/70 rounded" />
@@ -80,10 +80,10 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
             </p>
           </Reveal>
         ) : (
-          <div className="grid md:grid-cols-3 gap-6 sm:gap-8">
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6 items-stretch">
             {visibleNews.map((item, index) => {
               const hasImage = Boolean(item.image && item.image.trim() !== '');
-              const fileCount = item.files?.length ?? 0;
+              const previewText = item.summary?.trim() || item.fullText?.trim();
               return (
                 <motion.div
                   key={item.id}
@@ -97,9 +97,21 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                   }}
                   className="h-full"
                 >
-                  <article className="h-full bg-offwhite rounded-2xl border border-slate-200/80 overflow-hidden flex flex-col hover:shadow-xl hover:-translate-y-1 hover:border-forest/30 transition-all duration-300 group">
+                  <article
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Відкрити новину: ${item.title}`}
+                    onClick={() => onOpenNews(item.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onOpenNews(item.id);
+                      }
+                    }}
+                    className="group w-full h-full rounded-2xl overflow-hidden bg-offwhite cursor-pointer shadow-sm hover:shadow-xl hover:-translate-y-1 hover:border-forest/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest focus-visible:ring-offset-2 active:scale-[0.99] transition-all duration-300 border border-slate-200/80 text-left flex flex-col"
+                  >
                     <div
-                      className={`relative aspect-video overflow-hidden border-b border-slate-200/60 ${
+                      className={`relative w-full aspect-[4/3] overflow-hidden border-b border-slate-200/60 flex items-center justify-center shrink-0 ${
                         hasImage ? 'bg-[#F8F9F5]' : 'bg-forest'
                       }`}
                     >
@@ -112,37 +124,23 @@ export const NewsSection: React.FC<NewsSectionProps> = ({
                             : ''
                         }`}
                       />
-                      <span className="absolute top-3 left-3 bg-forest/90 backdrop-blur-sm text-gold text-xs font-semibold px-3 py-1 rounded-full border border-gold/25">
+                      <span className="absolute top-3.5 left-3.5 bg-forest/90 backdrop-blur-sm text-gold text-xs font-semibold px-3 py-1 rounded-full border border-gold/30">
                         {item.category}
                       </span>
                     </div>
-                    <div className="p-6 flex-1 flex flex-col">
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                        <div className="text-xs text-slate-400 font-medium flex items-center gap-1.5">
-                          <Calendar className="w-3.5 h-3.5 text-gold-dark shrink-0" />
-                          <span>{item.date}</span>
-                        </div>
-                        {fileCount > 0 && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-forest-50 text-forest border border-forest/15">
-                            <Paperclip className="w-3 h-3 text-gold-dark shrink-0" />
-                            <span>{fileCount === 1 ? 'Додано документ' : 'Є документи'}</span>
-                          </span>
-                        )}
+                    <div className="p-5 flex-1 flex flex-col">
+                      <div className="text-xs text-slate-400 font-medium flex items-center gap-1.5 mb-2">
+                        <Calendar className="w-3.5 h-3.5 text-gold-dark shrink-0" />
+                        <span>{item.date}</span>
                       </div>
-                      <h3 className="font-heading font-bold text-lg text-forest leading-snug mb-2.5 group-hover:text-forest-light transition-colors duration-200">
+                      <h3 className="font-heading font-bold text-base sm:text-lg text-forest leading-snug line-clamp-2 group-hover:text-emerald-700 transition-colors duration-200">
                         {item.title}
                       </h3>
-                      <p className="text-sm text-slate-600 leading-relaxed mb-5 flex-1">
-                        {item.summary}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => onOpenNews(item.id)}
-                        className="inline-flex items-center gap-1.5 text-sm font-bold text-forest hover:text-gold-dark transition-all duration-300 active:scale-95 self-start cursor-pointer"
-                      >
-                        <span>Читати далі</span>
-                        <ArrowRight className="w-4 h-4 transition-transform duration-300 group-hover:translate-x-0.5" />
-                      </button>
+                      {previewText && (
+                        <p className="text-xs sm:text-sm text-slate-600 line-clamp-2 mt-1.5 leading-relaxed">
+                          {previewText}
+                        </p>
+                      )}
                     </div>
                   </article>
                 </motion.div>

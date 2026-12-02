@@ -347,7 +347,12 @@ function mapSobInspectorRows(rows: SheetRow[]): SobInspectorInfo {
   const firstRow = rows[0];
   if (!firstRow) return DEFAULT_SOB_INSPECTOR;
 
-  const sheetPosition = (firstRow['Посада'] || '').trim();
+  const sheetPosition = (firstRow['Посада'] || '')
+    .trim()
+    .replace(
+      /відділу\s+[«"„“']?Служб[иа]\s+освітньої\s+безпеки[»"“”']?/gi,
+      'відділу Служби освітньої безпеки'
+    );
   const isLegacyPosition =
     /сектору\s+Служби\s+освітньої\s+безпеки/i.test(sheetPosition) ||
     /РУП\s+ГУНП/i.test(sheetPosition);

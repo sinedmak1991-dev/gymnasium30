@@ -9,6 +9,7 @@ import {
   RotateCcw,
   SkipForward,
   Sparkles,
+  Sun,
   Volume2,
   VolumeX,
   X,
@@ -41,6 +42,7 @@ interface PersistedFocusState {
   taskText: string;
   taskCompleted: boolean;
   soundEnabled: boolean;
+  keepScreenAwake: boolean;
   statsDate: string;
   completedSessions: number;
   completedFocusMinutes: number;
@@ -144,6 +146,7 @@ function createDefaultState(): PersistedFocusState {
     taskText: '',
     taskCompleted: false,
     soundEnabled: true,
+    keepScreenAwake: true,
     statsDate: getLocalDateKey(),
     completedSessions: 0,
     completedFocusMinutes: 0,
@@ -233,6 +236,8 @@ function loadInitialState(): { state: PersistedFocusState; finishedOfflineNotice
         taskText: typeof parsed.taskText === 'string' ? parsed.taskText : '',
         taskCompleted: Boolean(parsed.taskCompleted),
         soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
+        keepScreenAwake:
+          typeof parsed.keepScreenAwake === 'boolean' ? parsed.keepScreenAwake : true,
         statsDate: today,
         completedSessions,
         completedFocusMinutes,
@@ -270,6 +275,7 @@ export const FocusModePanel: React.FC = () => {
   );
 
   const originalTitleRef = useRef<string | null>(null);
+  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -408,6 +414,78 @@ export const FocusModePanel: React.FC = () => {
     };
   }, []);
 
+  // Утримання екрана активним (Screen Wake Lock API) під час активного відліку
+  useEffect(() => {
+    let cancelled = false;
+
+    const releaseWakeLock = async () => {
+      const currentSentinel = wakeLockRef.current;
+      wakeLockRef.current = null;
+      if (!currentSentinel) return;
+      try {
+        if (!currentSentinel.released) {
+          await currentSentinel.release();
+        }
+      } catch {
+        // Безпечно ігноруємо помилки звільнення Wake Lock
+      }
+    };
+
+    const requestWakeLock = async () => {
+      if (cancelled) return;
+      if (typeof navigator === 'undefined' || typeof document === 'undefined') return;
+      if (document.visibilityState !== 'visible') return;
+
+      const wakeLockApi = navigator.wakeLock;
+      if (!wakeLockApi || typeof wakeLockApi.request !== 'function') return;
+
+      try {
+        if (wakeLockRef.current && !wakeLockRef.current.released) {
+          return;
+        }
+        const sentinel = await wakeLockApi.request('screen');
+        if (cancelled) {
+          try {
+            await sentinel.release();
+          } catch {
+            // Ігноруємо
+          }
+          return;
+        }
+        wakeLockRef.current = sentinel;
+        sentinel.addEventListener?.('release', () => {
+          if (wakeLockRef.current === sentinel) {
+            wakeLockRef.current = null;
+          }
+        });
+      } catch {
+        // Режим економії заряду батареї або обмеження браузера — таймер продовжує працювати без помилок
+      }
+    };
+
+    if (state.isRunning && state.keepScreenAwake) {
+      void requestWakeLock();
+
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          void requestWakeLock();
+        }
+      };
+
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      return () => {
+        cancelled = true;
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+        void releaseWakeLock();
+      };
+    }
+
+    void releaseWakeLock();
+    return () => {
+      cancelled = true;
+    };
+  }, [state.isRunning, state.keepScreenAwake]);
+
   const handleSelectMode = (modeId: FocusModeId) => {
     const nextMode = MODE_BY_ID[modeId];
     setCompletionNotice(null);
@@ -495,6 +573,13 @@ export const FocusModePanel: React.FC = () => {
     });
   };
 
+  const handleToggleKeepScreenAwake = () => {
+    setState((prev) => ({
+      ...prev,
+      keepScreenAwake: !prev.keepScreenAwake,
+    }));
+  };
+
   const handleClearTask = () => {
     setState((prev) => ({
       ...prev,
@@ -526,28 +611,49 @@ export const FocusModePanel: React.FC = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleToggleSound}
-          aria-pressed={state.soundEnabled}
-          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold border transition-all duration-200 active:scale-95 cursor-pointer shrink-0 ${
-            state.soundEnabled
-              ? 'bg-forest-50 text-forest border-forest/25 hover:border-forest/45'
-              : 'bg-offwhite text-slate-500 border-slate-200 hover:border-slate-300'
-          }`}
-        >
-          {state.soundEnabled ? (
-            <>
-              <Volume2 className="w-3.5 h-3.5 text-gold-dark shrink-0" />
-              <span>Звук увімкнено</span>
-            </>
-          ) : (
-            <>
-              <VolumeX className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <span>Звук вимкнено</span>
-            </>
-          )}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleKeepScreenAwake}
+            aria-pressed={state.keepScreenAwake}
+            title="Утримувати екран увімкненим під час відліку таймера"
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold border transition-all duration-200 active:scale-95 cursor-pointer shrink-0 ${
+              state.keepScreenAwake
+                ? 'bg-forest-50 text-forest border-forest/25 hover:border-forest/45'
+                : 'bg-offwhite text-slate-500 border-slate-200 hover:border-slate-300'
+            }`}
+          >
+            <Sun
+              className={`w-3.5 h-3.5 shrink-0 ${
+                state.keepScreenAwake ? 'text-gold-dark' : 'text-slate-400'
+              }`}
+            />
+            <span>Не вимикати екран</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleSound}
+            aria-pressed={state.soundEnabled}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold border transition-all duration-200 active:scale-95 cursor-pointer shrink-0 ${
+              state.soundEnabled
+                ? 'bg-forest-50 text-forest border-forest/25 hover:border-forest/45'
+                : 'bg-offwhite text-slate-500 border-slate-200 hover:border-slate-300'
+            }`}
+          >
+            {state.soundEnabled ? (
+              <>
+                <Volume2 className="w-3.5 h-3.5 text-gold-dark shrink-0" />
+                <span>Звук увімкнено</span>
+              </>
+            ) : (
+              <>
+                <VolumeX className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span>Звук вимкнено</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {/* Адаптивна сітка перемикачів режимів (2 кнопки в ряд на смартфонах, 3 на планшетах/десктопі) */}

@@ -1,0 +1,871 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Award,
+  Check,
+  Coffee,
+  Flame,
+  Pause,
+  Play,
+  RotateCcw,
+  SkipForward,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { playFocusChime, primeFocusAudio } from '../utils/focusChime';
+
+type FocusModeId =
+  | 'focus25'
+  | 'focus35'
+  | 'lesson45'
+  | 'marathon60'
+  | 'shortBreak5'
+  | 'longBreak15';
+
+interface FocusModeConfig {
+  id: FocusModeId;
+  label: string;
+  shortLabel: string;
+  minutes: number;
+  description: string;
+  isFocus: boolean;
+}
+
+interface PersistedFocusState {
+  modeId: FocusModeId;
+  lastFocusModeId: FocusModeId;
+  remainingSeconds: number;
+  isRunning: boolean;
+  endTimestamp: number | null;
+  taskText: string;
+  taskCompleted: boolean;
+  soundEnabled: boolean;
+  statsDate: string;
+  completedSessions: number;
+  completedFocusMinutes: number;
+}
+
+const STORAGE_KEY = 'gym30-focus-mode-v1';
+
+const FOCUS_MODES: FocusModeConfig[] = [
+  {
+    id: 'focus25',
+    label: 'Фокус',
+    shortLabel: 'Фокус',
+    minutes: 25,
+    description: 'Класичний інтервал для виконання завдань',
+    isFocus: true,
+  },
+  {
+    id: 'focus35',
+    label: 'Поглиблений фокус',
+    shortLabel: 'Поглиблений',
+    minutes: 35,
+    description: 'Для складніших предметів',
+    isFocus: true,
+  },
+  {
+    id: 'lesson45',
+    label: 'Урок',
+    shortLabel: 'Урок',
+    minutes: 45,
+    description: 'Формат шкільного уроку або контрольної',
+    isFocus: true,
+  },
+  {
+    id: 'marathon60',
+    label: 'Марафон',
+    shortLabel: 'Марафон',
+    minutes: 60,
+    description: 'Година безперервної роботи',
+    isFocus: true,
+  },
+  {
+    id: 'shortBreak5',
+    label: 'Коротка перерва',
+    shortLabel: 'Коротка перерва',
+    minutes: 5,
+    description: 'Відпочинок для очей',
+    isFocus: false,
+  },
+  {
+    id: 'longBreak15',
+    label: 'Велика перерва',
+    shortLabel: 'Велика перерва',
+    minutes: 15,
+    description: 'Відновлення сил',
+    isFocus: false,
+  },
+];
+
+const MODE_BY_ID: Record<FocusModeId, FocusModeConfig> = FOCUS_MODES.reduce(
+  (acc, mode) => {
+    acc[mode.id] = mode;
+    return acc;
+  },
+  {} as Record<FocusModeId, FocusModeConfig>
+);
+
+function getLocalDateKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function formatTimer(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+function pluralizeSessions(count: number): string {
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  if (mod100 >= 11 && mod100 <= 14) return 'сесій';
+  if (mod10 === 1) return 'сесія';
+  if (mod10 >= 2 && mod10 <= 4) return 'сесії';
+  return 'сесій';
+}
+
+function isValidModeId(value: unknown): value is FocusModeId {
+  return typeof value === 'string' && value in MODE_BY_ID;
+}
+
+function createDefaultState(): PersistedFocusState {
+  return {
+    modeId: 'focus25',
+    lastFocusModeId: 'focus25',
+    remainingSeconds: MODE_BY_ID.focus25.minutes * 60,
+    isRunning: false,
+    endTimestamp: null,
+    taskText: '',
+    taskCompleted: false,
+    soundEnabled: true,
+    statsDate: getLocalDateKey(),
+    completedSessions: 0,
+    completedFocusMinutes: 0,
+  };
+}
+
+function loadInitialState(): { state: PersistedFocusState; finishedOfflineNotice: string | null } {
+  const today = getLocalDateKey();
+  const fallback = createDefaultState();
+
+  if (typeof window === 'undefined') {
+    return { state: fallback, finishedOfflineNotice: null };
+  }
+
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { state: fallback, finishedOfflineNotice: null };
+
+    const parsed = JSON.parse(raw) as Partial<PersistedFocusState>;
+    const modeId: FocusModeId = isValidModeId(parsed.modeId) ? parsed.modeId : 'focus25';
+    const lastFocusModeId: FocusModeId =
+      isValidModeId(parsed.lastFocusModeId) && MODE_BY_ID[parsed.lastFocusModeId].isFocus
+        ? parsed.lastFocusModeId
+        : MODE_BY_ID[modeId].isFocus
+          ? modeId
+          : 'focus25';
+
+    const mode = MODE_BY_ID[modeId];
+    const modeTotalSeconds = mode.minutes * 60;
+    const isSameDay = parsed.statsDate === today;
+
+    let completedSessions =
+      isSameDay && typeof parsed.completedSessions === 'number' && parsed.completedSessions >= 0
+        ? Math.floor(parsed.completedSessions)
+        : 0;
+    let completedFocusMinutes =
+      isSameDay &&
+      typeof parsed.completedFocusMinutes === 'number' &&
+      parsed.completedFocusMinutes >= 0
+        ? Math.floor(parsed.completedFocusMinutes)
+        : 0;
+
+    let remainingSeconds =
+      typeof parsed.remainingSeconds === 'number' &&
+      parsed.remainingSeconds >= 0 &&
+      parsed.remainingSeconds <= modeTotalSeconds
+        ? Math.floor(parsed.remainingSeconds)
+        : modeTotalSeconds;
+    let isRunning = Boolean(parsed.isRunning);
+    let endTimestamp =
+      typeof parsed.endTimestamp === 'number' && Number.isFinite(parsed.endTimestamp)
+        ? parsed.endTimestamp
+        : null;
+    let finishedOfflineNotice: string | null = null;
+
+    if (isRunning && endTimestamp !== null) {
+      const diffSeconds = Math.ceil((endTimestamp - Date.now()) / 1000);
+      if (diffSeconds > 0) {
+        remainingSeconds = Math.min(modeTotalSeconds, diffSeconds);
+      } else {
+        // Етап завершився, поки сторінка була закрита або оновлювалася
+        isRunning = false;
+        endTimestamp = null;
+        remainingSeconds = modeTotalSeconds;
+        if (mode.isFocus) {
+          const endDateKey = getLocalDateKey(new Date(parsed.endTimestamp ?? Date.now()));
+          if (endDateKey === today) {
+            completedSessions += 1;
+            completedFocusMinutes += mode.minutes;
+          }
+          finishedOfflineNotice = `Сесію «${mode.label} • ${mode.minutes} хв» завершено! Час на короткий відпочинок.`;
+        } else {
+          finishedOfflineNotice = `Етап «${mode.label}» завершено! Готові повернутися до навчання?`;
+        }
+      }
+    } else if (isRunning && endTimestamp === null) {
+      isRunning = false;
+    }
+
+    return {
+      state: {
+        modeId,
+        lastFocusModeId,
+        remainingSeconds,
+        isRunning,
+        endTimestamp,
+        taskText: typeof parsed.taskText === 'string' ? parsed.taskText : '',
+        taskCompleted: Boolean(parsed.taskCompleted),
+        soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
+        statsDate: today,
+        completedSessions,
+        completedFocusMinutes,
+      },
+      finishedOfflineNotice,
+    };
+  } catch {
+    return { state: fallback, finishedOfflineNotice: null };
+  }
+}
+
+function getNextStageModeId(
+  currentModeId: FocusModeId,
+  lastFocusModeId: FocusModeId,
+  completedSessionsAfter: number
+): FocusModeId {
+  const currentMode = MODE_BY_ID[currentModeId];
+  if (currentMode.isFocus) {
+    return completedSessionsAfter > 0 && completedSessionsAfter % 4 === 0
+      ? 'longBreak15'
+      : 'shortBreak5';
+  }
+  return MODE_BY_ID[lastFocusModeId]?.isFocus ? lastFocusModeId : 'focus25';
+}
+
+export const FocusModePanel: React.FC = () => {
+  const initialLoadedRef = useRef<ReturnType<typeof loadInitialState> | null>(null);
+  if (initialLoadedRef.current === null) {
+    initialLoadedRef.current = loadInitialState();
+  }
+
+  const [state, setState] = useState<PersistedFocusState>(() => initialLoadedRef.current!.state);
+  const [completionNotice, setCompletionNotice] = useState<string | null>(
+    () => initialLoadedRef.current!.finishedOfflineNotice
+  );
+
+  const originalTitleRef = useRef<string | null>(null);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const activeMode = MODE_BY_ID[state.modeId];
+  const totalSeconds = activeMode.minutes * 60;
+  const elapsedSeconds = Math.max(0, totalSeconds - state.remainingSeconds);
+  const progressRatio = totalSeconds > 0 ? Math.min(1, elapsedSeconds / totalSeconds) : 0;
+
+  // Зберігаємо стан у localStorage при кожній зміні
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      // Ігноруємо помилки квоти або приватного режиму браузера
+    }
+  }, [state]);
+
+  // Автоматичне скидання денної статистики при зміні календарної доби
+  const ensureCurrentDateStats = useCallback(() => {
+    const today = getLocalDateKey();
+    setState((prev) => {
+      if (prev.statsDate === today) return prev;
+      return {
+        ...prev,
+        statsDate: today,
+        completedSessions: 0,
+        completedFocusMinutes: 0,
+      };
+    });
+  }, []);
+
+  useEffect(() => {
+    const handleVisibilityOrFocus = () => {
+      ensureCurrentDateStats();
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    const midnightCheckId = window.setInterval(ensureCurrentDateStats, 60_000);
+
+    return () => {
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.clearInterval(midnightCheckId);
+    };
+  }, [ensureCurrentDateStats]);
+
+  // Точний відлік на основі мітки часу endTimestamp (не відстає у фонових вкладках)
+  useEffect(() => {
+    if (!state.isRunning || state.endTimestamp === null) return;
+
+    let completedThisRun = false;
+
+    const tick = () => {
+      const current = stateRef.current;
+      if (!current.isRunning || current.endTimestamp === null || completedThisRun) return;
+
+      const now = Date.now();
+      const today = getLocalDateKey(new Date(now));
+      const diffSec = Math.ceil((current.endTimestamp - now) / 1000);
+
+      if (diffSec > 0) {
+        if (diffSec !== current.remainingSeconds || current.statsDate !== today) {
+          setState((prev) => {
+            if (!prev.isRunning || prev.endTimestamp === null) return prev;
+            return {
+              ...prev,
+              remainingSeconds: diffSec,
+              ...(prev.statsDate !== today
+                ? { statsDate: today, completedSessions: 0, completedFocusMinutes: 0 }
+                : {}),
+            };
+          });
+        }
+        return;
+      }
+
+      // Таймер досяг 00:00 — завершуємо поточний етап рівно один раз
+      completedThisRun = true;
+      const finishedMode = MODE_BY_ID[current.modeId];
+      const baseSessions = current.statsDate === today ? current.completedSessions : 0;
+      const baseMinutes = current.statsDate === today ? current.completedFocusMinutes : 0;
+      const nextSessions = finishedMode.isFocus ? baseSessions + 1 : baseSessions;
+      const nextMinutes = finishedMode.isFocus
+        ? baseMinutes + finishedMode.minutes
+        : baseMinutes;
+
+      const nextModeId = getNextStageModeId(current.modeId, current.lastFocusModeId, nextSessions);
+      const nextMode = MODE_BY_ID[nextModeId];
+
+      if (current.soundEnabled) {
+        playFocusChime(!finishedMode.isFocus);
+      }
+
+      setCompletionNotice(
+        finishedMode.isFocus
+          ? `Чудова робота! Завершено «${finishedMode.label} • ${finishedMode.minutes} хв». Наступний етап: ${nextMode.label} (${nextMode.minutes} хв).`
+          : `Перерву завершено! Наступний етап: ${nextMode.label} (${nextMode.minutes} хв).`
+      );
+
+      setState((prev) => ({
+        ...prev,
+        modeId: nextModeId,
+        remainingSeconds: nextMode.minutes * 60,
+        isRunning: false,
+        endTimestamp: null,
+        statsDate: today,
+        completedSessions: nextSessions,
+        completedFocusMinutes: nextMinutes,
+      }));
+    };
+
+    tick();
+    const intervalId = window.setInterval(tick, 250);
+    return () => window.clearInterval(intervalId);
+  }, [state.isRunning, state.endTimestamp]);
+
+  // Динамічне оновлення заголовка вкладки браузера під час активного відліку
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (originalTitleRef.current === null) {
+      originalTitleRef.current = document.title;
+    }
+
+    if (state.isRunning) {
+      document.title = `${formatTimer(state.remainingSeconds)} | Режим концентрації — Гімназія № 30`;
+    } else if (originalTitleRef.current) {
+      document.title = originalTitleRef.current;
+    }
+  }, [state.isRunning, state.remainingSeconds]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof document !== 'undefined' && originalTitleRef.current) {
+        document.title = originalTitleRef.current;
+      }
+    };
+  }, []);
+
+  const handleSelectMode = (modeId: FocusModeId) => {
+    const nextMode = MODE_BY_ID[modeId];
+    setCompletionNotice(null);
+    setState((prev) => ({
+      ...prev,
+      modeId,
+      lastFocusModeId: nextMode.isFocus ? modeId : prev.lastFocusModeId,
+      remainingSeconds: nextMode.minutes * 60,
+      isRunning: false,
+      endTimestamp: null,
+    }));
+  };
+
+  const handleStart = () => {
+    primeFocusAudio();
+    setCompletionNotice(null);
+    setState((prev) => {
+      if (prev.isRunning) return prev;
+      const modeDuration = MODE_BY_ID[prev.modeId].minutes * 60;
+      const secondsToRun = prev.remainingSeconds > 0 ? prev.remainingSeconds : modeDuration;
+      return {
+        ...prev,
+        remainingSeconds: secondsToRun,
+        isRunning: true,
+        endTimestamp: Date.now() + secondsToRun * 1000,
+      };
+    });
+  };
+
+  const handlePause = () => {
+    setState((prev) => {
+      if (!prev.isRunning) return prev;
+      const remaining =
+        prev.endTimestamp !== null
+          ? Math.max(1, Math.ceil((prev.endTimestamp - Date.now()) / 1000))
+          : prev.remainingSeconds;
+      return {
+        ...prev,
+        remainingSeconds: remaining,
+        isRunning: false,
+        endTimestamp: null,
+      };
+    });
+  };
+
+  const handleReset = () => {
+    setCompletionNotice(null);
+    setState((prev) => ({
+      ...prev,
+      remainingSeconds: MODE_BY_ID[prev.modeId].minutes * 60,
+      isRunning: false,
+      endTimestamp: null,
+    }));
+  };
+
+  const handleNextStage = () => {
+    setCompletionNotice(null);
+    setState((prev) => {
+      const nextModeId = getNextStageModeId(
+        prev.modeId,
+        prev.lastFocusModeId,
+        prev.completedSessions
+      );
+      const nextMode = MODE_BY_ID[nextModeId];
+      return {
+        ...prev,
+        modeId: nextModeId,
+        remainingSeconds: nextMode.minutes * 60,
+        isRunning: false,
+        endTimestamp: null,
+      };
+    });
+  };
+
+  const handleToggleSound = () => {
+    setState((prev) => {
+      const nextEnabled = !prev.soundEnabled;
+      if (nextEnabled) {
+        primeFocusAudio();
+      }
+      return {
+        ...prev,
+        soundEnabled: nextEnabled,
+      };
+    });
+  };
+
+  const handleClearTask = () => {
+    setState((prev) => ({
+      ...prev,
+      taskText: '',
+      taskCompleted: false,
+    }));
+  };
+
+  // Параметри кругового SVG-індикатора
+  const dialSize = 236;
+  const strokeWidth = 10;
+  const radius = (dialSize - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const strokeDashoffset = circumference * (1 - progressRatio);
+
+  const isBreakMode = !activeMode.isFocus;
+
+  return (
+    <div className="space-y-6">
+      {/* Верхній рядок: заголовок і перемикач звуку */}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="font-heading font-bold text-xl text-forest">
+            Режим концентрації • Таймер для навчання
+          </h3>
+          <p className="text-sm text-slate-500 mt-1">
+            Оберіть комфортний інтервал фокусу, запишіть поточне завдання та працюйте без
+            відволікань.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleToggleSound}
+          aria-pressed={state.soundEnabled}
+          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold border transition-all duration-200 active:scale-95 cursor-pointer shrink-0 ${
+            state.soundEnabled
+              ? 'bg-forest-50 text-forest border-forest/25 hover:border-forest/45'
+              : 'bg-offwhite text-slate-500 border-slate-200 hover:border-slate-300'
+          }`}
+        >
+          {state.soundEnabled ? (
+            <>
+              <Volume2 className="w-3.5 h-3.5 text-gold-dark shrink-0" />
+              <span>Звук увімкнено</span>
+            </>
+          ) : (
+            <>
+              <VolumeX className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span>Звук вимкнено</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Адаптивна сітка перемикачів режимів (2 кнопки в ряд на смартфонах, 3 на планшетах/десктопі) */}
+      <div
+        className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 items-stretch"
+        role="group"
+        aria-label="Режими таймера концентрації"
+      >
+        {FOCUS_MODES.map((mode) => {
+          const isSelected = state.modeId === mode.id;
+          return (
+            <button
+              key={mode.id}
+              type="button"
+              aria-pressed={isSelected}
+              onClick={() => handleSelectMode(mode.id)}
+              className={`h-full w-full rounded-xl px-3 py-2.5 text-left border transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1.5 ${
+                isSelected
+                  ? mode.isFocus
+                    ? 'bg-forest text-white border-forest shadow-sm'
+                    : 'bg-gold-50 text-forest border-gold shadow-sm ring-1 ring-gold/40'
+                  : 'bg-offwhite text-slate-700 border-slate-200/90 hover:border-forest/35 hover:bg-white'
+              }`}
+            >
+              <span className="flex items-start justify-between gap-1.5 w-full">
+                <span className="font-heading font-bold text-xs sm:text-sm leading-snug break-words">
+                  {mode.label}
+                </span>
+                <span
+                  className={`text-[11px] sm:text-xs font-bold tabular-nums px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap ${
+                    isSelected
+                      ? mode.isFocus
+                        ? 'bg-gold/20 text-gold'
+                        : 'bg-forest text-gold'
+                      : 'bg-white text-forest border border-slate-200/80'
+                  }`}
+                >
+                  {mode.minutes} хв
+                </span>
+              </span>
+
+              <span
+                className={`block w-full text-xs leading-snug ${
+                  isSelected
+                    ? mode.isFocus
+                      ? 'text-white/80'
+                      : 'text-slate-600'
+                    : 'text-slate-500'
+                }`}
+              >
+                {mode.description}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Сповіщення про завершення етапу */}
+      {completionNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-xl border border-gold/50 bg-gold-50/90 px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-forest"
+        >
+          <div className="flex items-center gap-2.5">
+            <Sparkles className="w-4 h-4 text-gold-dark shrink-0" />
+            <span className="font-medium">{completionNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCompletionNotice(null)}
+            aria-label="Закрити сповіщення"
+            className="w-6 h-6 rounded-md text-slate-500 hover:text-forest hover:bg-white/70 flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Основна картка циферблату та керування */}
+      <div
+        className={`rounded-2xl border p-5 sm:p-7 transition-colors duration-300 ${
+          isBreakMode
+            ? 'bg-gradient-to-br from-gold-50/75 via-white to-amber-50/50 border-gold/45'
+            : 'bg-gradient-to-br from-forest-50/70 via-white to-offwhite border-forest/15'
+        }`}
+      >
+        <div className="flex flex-col items-center text-center">
+          {/* Бейдж поточного етапу */}
+          <span
+            className={`inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider px-3 py-1 rounded-full border mb-4 ${
+              isBreakMode
+                ? 'bg-gold-50 text-gold-dark border-gold/50'
+                : 'bg-forest-50 text-forest border-forest/20'
+            }`}
+          >
+            {isBreakMode ? (
+              <Coffee className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <Flame className="w-3.5 h-3.5 text-gold-dark shrink-0" />
+            )}
+            <span>
+              {activeMode.label} • {activeMode.minutes} хв
+            </span>
+          </span>
+
+          {/* Круговий циферблат */}
+          <div className="relative flex items-center justify-center my-1">
+            <svg
+              width={dialSize}
+              height={dialSize}
+              viewBox={`0 0 ${dialSize} ${dialSize}`}
+              className="-rotate-90"
+              aria-hidden="true"
+            >
+              <circle
+                cx={dialSize / 2}
+                cy={dialSize / 2}
+                r={radius}
+                fill="none"
+                stroke={isBreakMode ? '#F3E5BE' : '#D9E6E1'}
+                strokeWidth={strokeWidth}
+              />
+              <circle
+                cx={dialSize / 2}
+                cy={dialSize / 2}
+                r={radius}
+                fill="none"
+                stroke={isBreakMode ? '#C59B3B' : '#163A2E'}
+                strokeWidth={strokeWidth}
+                strokeLinecap="round"
+                strokeDasharray={circumference}
+                strokeDashoffset={strokeDashoffset}
+                className="transition-[stroke-dashoffset] duration-300 ease-out"
+              />
+            </svg>
+
+            <div className="absolute inset-0 flex flex-col items-center justify-center px-5">
+              <div
+                className="font-heading font-extrabold text-5xl sm:text-[3.35rem] text-forest tabular-nums tracking-tight leading-none"
+                role="timer"
+                aria-live="off"
+                aria-label={`Залишилося ${formatTimer(state.remainingSeconds)}`}
+              >
+                {formatTimer(state.remainingSeconds)}
+              </div>
+              <div className="text-xs font-medium text-slate-500 mt-2 max-w-[165px] leading-snug">
+                {state.isRunning
+                  ? isBreakMode
+                    ? 'Триває перерва'
+                    : 'Зосередьтеся на завданні'
+                  : elapsedSeconds > 0
+                    ? 'На паузі'
+                    : activeMode.description}
+              </div>
+            </div>
+          </div>
+
+          {/* Лінійний індикатор прогресу для швидкого зчитування */}
+          <div className="w-full max-w-sm mt-4 space-y-1">
+            <div
+              className={`h-1.5 w-full rounded-full overflow-hidden ${
+                isBreakMode ? 'bg-gold/25' : 'bg-forest/15'
+              }`}
+            >
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  isBreakMode ? 'bg-gold-dark' : 'bg-forest'
+                }`}
+                style={{ width: `${Math.round(progressRatio * 100)}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 tabular-nums">
+              <span>Прогрес: {Math.round(progressRatio * 100)}%</span>
+              <span>
+                {activeMode.label} • {activeMode.minutes} хв
+              </span>
+            </div>
+          </div>
+
+          {/* Кнопки керування */}
+          <div className="flex flex-wrap items-center justify-center gap-2.5 mt-6 w-full">
+            <button
+              type="button"
+              onClick={handleStart}
+              disabled={state.isRunning}
+              className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-heading font-bold text-sm transition-all duration-200 cursor-pointer ${
+                state.isRunning
+                  ? 'bg-forest/40 text-white/80 cursor-not-allowed'
+                  : 'bg-forest hover:bg-forest-light text-white shadow-sm active:scale-95'
+              }`}
+            >
+              <Play className="w-4 h-4 text-gold fill-gold/30 shrink-0" />
+              <span>Запустити</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handlePause}
+              disabled={!state.isRunning}
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-heading font-bold text-sm border transition-all duration-200 cursor-pointer ${
+                !state.isRunning
+                  ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                  : 'bg-gold-50 hover:bg-gold/25 text-forest border-gold/65 active:scale-95'
+              }`}
+            >
+              <Pause className="w-4 h-4 shrink-0" />
+              <span>Пауза</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleReset}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm bg-white hover:bg-forest-50 text-slate-700 hover:text-forest border border-slate-200 hover:border-forest/35 transition-all duration-200 active:scale-95 cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4 shrink-0" />
+              <span>Скинути</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleNextStage}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl font-semibold text-sm bg-white hover:bg-gold-50 text-forest border border-slate-200 hover:border-gold/60 transition-all duration-200 active:scale-95 cursor-pointer"
+            >
+              <SkipForward className="w-4 h-4 text-gold-dark shrink-0" />
+              <span>Наступний етап</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Поле поточного завдання */}
+      <div className="rounded-2xl border border-slate-200/85 bg-offwhite p-4 sm:p-5 space-y-2.5">
+        <label
+          htmlFor="focus-current-task"
+          className="block font-heading font-bold text-sm text-forest"
+        >
+          Над чим працюю зараз:
+        </label>
+        <div className="flex items-center gap-2.5">
+          <div className="relative flex-1 min-w-0">
+            <input
+              id="focus-current-task"
+              type="text"
+              value={state.taskText}
+              onChange={(e) =>
+                setState((prev) => ({
+                  ...prev,
+                  taskText: e.target.value,
+                  taskCompleted: e.target.value.trim() === '' ? false : prev.taskCompleted,
+                }))
+              }
+              placeholder="Наприклад: читання з української літератури (с. 42–45)"
+              className={`w-full bg-white border border-slate-300 focus:border-forest focus:ring-2 focus:ring-forest/15 rounded-xl pl-3.5 pr-9 py-2.5 text-sm sm:text-base outline-none transition ${
+                state.taskCompleted && state.taskText.trim() !== ''
+                  ? 'line-through text-slate-400'
+                  : 'text-slate-800 placeholder:text-slate-400'
+              }`}
+            />
+            {state.taskText.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearTask}
+                aria-label="Очистити завдання"
+                title="Очистити завдання"
+                className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-lg text-slate-400 hover:text-forest hover:bg-forest-50 flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={state.taskCompleted}
+            aria-label="Позначити завдання як виконане"
+            title={state.taskCompleted ? 'Зняти позначку виконання' : 'Позначити як виконане'}
+            disabled={state.taskText.trim() === ''}
+            onClick={() =>
+              setState((prev) => ({
+                ...prev,
+                taskCompleted: !prev.taskCompleted,
+              }))
+            }
+            className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 transition-all duration-200 ${
+              state.taskText.trim() === ''
+                ? 'bg-slate-100 border-slate-200 text-slate-300 cursor-not-allowed'
+                : state.taskCompleted
+                  ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm cursor-pointer active:scale-95'
+                  : 'bg-white border-slate-300 text-slate-400 hover:border-forest hover:text-forest cursor-pointer active:scale-95'
+            }`}
+          >
+            <Check className="w-5 h-5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Компактний рядок статистики дня */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-forest/15 bg-forest-50/70 px-4 py-3 text-xs sm:text-sm">
+        <div className="flex items-center gap-2 text-forest font-semibold">
+          <Award className="w-4 h-4 text-gold-dark shrink-0" />
+          <span>
+            Сьогодні виконано:{' '}
+            <strong className="font-heading font-extrabold tabular-nums">
+              {state.completedSessions}
+            </strong>{' '}
+            {pluralizeSessions(state.completedSessions)} (
+            <strong className="font-heading font-extrabold tabular-nums">
+              {state.completedFocusMinutes}
+            </strong>{' '}
+            хв фокусу)
+          </span>
+        </div>
+        <span className="text-[11px] text-slate-500">
+          Дані зберігаються у вашому браузері
+        </span>
+      </div>
+    </div>
+  );
+};

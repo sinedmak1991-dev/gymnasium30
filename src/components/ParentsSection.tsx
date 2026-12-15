@@ -12,6 +12,7 @@ import {
   Maximize2,
   ShieldAlert,
   ShieldCheck,
+  Timer,
   User,
   UserPlus,
   Utensils,
@@ -21,6 +22,7 @@ import { DEFAULT_SOB_INSPECTOR, SCHOOL_INFO } from '../data/schoolData';
 import type { ParentTabId, SobInspectorInfo } from '../types/school';
 import { AddressChecker } from './AddressChecker';
 import { CrestLogo } from './CrestLogo';
+import { FocusModePanel } from './FocusModePanel';
 import { LiveBellSchedule } from './LiveBellSchedule';
 import { GENTLE_EASE, Reveal } from './Reveal';
 import { SafeImage } from './SafeImage';
@@ -43,6 +45,12 @@ const PARENT_TABS: {
     title: 'Розклад дзвінків',
     subtitle: 'Уроки та перерви',
     icon: Clock,
+  },
+  {
+    id: 'focus',
+    title: 'Режим концентрації',
+    subtitle: 'Таймер для навчання',
+    icon: Timer,
   },
   {
     id: 'diary',
@@ -94,11 +102,9 @@ const PARENT_TABS: {
   },
 ];
 
-const TAB_ROWS = [
-  PARENT_TABS.slice(0, 3),
-  PARENT_TABS.slice(3, 6),
-  PARENT_TABS.slice(6, 9),
-];
+const TAB_ROWS = Array.from({ length: Math.ceil(PARENT_TABS.length / 3) }, (_, rowIndex) =>
+  PARENT_TABS.slice(rowIndex * 3, rowIndex * 3 + 3)
+);
 
 function getUrlTargetTab(): ParentTabId | null {
   if (typeof window === 'undefined') return null;
@@ -116,6 +122,10 @@ function getUrlTargetTab(): ParentTabId | null {
 
   if (hash === 'bells' || tabParam === 'bells') {
     return 'bells';
+  }
+
+  if (hash === 'focus' || tabParam === 'focus') {
+    return 'focus';
   }
 
   return null;
@@ -238,7 +248,15 @@ export const ParentsSection: React.FC<ParentsSectionProps> = ({
     return (
       <button
         key={tab.id}
-        id={tab.id === 'trustbox' ? 'trust-box' : tab.id === 'bells' ? 'bells' : undefined}
+        id={
+          tab.id === 'trustbox'
+            ? 'trust-box'
+            : tab.id === 'bells'
+              ? 'bells'
+              : tab.id === 'focus'
+                ? 'focus'
+                : undefined
+        }
         ref={(el) => {
           buttonRefs.current[tab.id] = el;
         }}
@@ -285,6 +303,8 @@ export const ParentsSection: React.FC<ParentsSectionProps> = ({
   const renderTabContent = (tabId: ParentTabId) => (
     <>
           {tabId === 'bells' && <LiveBellSchedule />}
+
+          {tabId === 'focus' && <FocusModePanel />}
 
           {tabId === 'diary' && (
             <div className="space-y-6">

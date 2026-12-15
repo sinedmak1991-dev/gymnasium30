@@ -1,5 +1,6 @@
 export type ParentTabId =
   | 'bells'
+  | 'focus'
   | 'diary'
   | 'food'
   | 'safety'

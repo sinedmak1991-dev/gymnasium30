@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Award,
   Check,
@@ -8,6 +9,7 @@ import {
   Play,
   RotateCcw,
   SkipForward,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Volume2,
@@ -15,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { playFocusChime, primeFocusAudio } from '../utils/focusChime';
+import { GENTLE_EASE } from './Reveal';
 
 type FocusModeId =
   | 'focus25'
@@ -22,7 +25,8 @@ type FocusModeId =
   | 'lesson45'
   | 'marathon60'
   | 'shortBreak5'
-  | 'longBreak15';
+  | 'longBreak15'
+  | 'custom';
 
 interface FocusModeConfig {
   id: FocusModeId;
@@ -36,6 +40,7 @@ interface FocusModeConfig {
 interface PersistedFocusState {
   modeId: FocusModeId;
   lastFocusModeId: FocusModeId;
+  customMinutes: number;
   remainingSeconds: number;
   isRunning: boolean;
   endTimestamp: number | null;
@@ -49,6 +54,9 @@ interface PersistedFocusState {
 }
 
 const STORAGE_KEY = 'gym30-focus-mode-v1';
+const DEFAULT_CUSTOM_MINUTES = 20;
+const MIN_CUSTOM_MINUTES = 1;
+const MAX_CUSTOM_MINUTES = 180;
 
 const FOCUS_MODES: FocusModeConfig[] = [
   {
@@ -99,6 +107,14 @@ const FOCUS_MODES: FocusModeConfig[] = [
     description: 'Відновлення сил',
     isFocus: false,
   },
+  {
+    id: 'custom',
+    label: 'Свій час',
+    shortLabel: 'Свій час',
+    minutes: DEFAULT_CUSTOM_MINUTES,
+    description: 'Власна тривалість сесії (1–180 хв)',
+    isFocus: true,
+  },
 ];
 
 const MODE_BY_ID: Record<FocusModeId, FocusModeConfig> = FOCUS_MODES.reduce(
@@ -136,10 +152,28 @@ function isValidModeId(value: unknown): value is FocusModeId {
   return typeof value === 'string' && value in MODE_BY_ID;
 }
 
+function clampCustomMinutes(value: number): number {
+  if (!Number.isFinite(value) || value < MIN_CUSTOM_MINUTES) return MIN_CUSTOM_MINUTES;
+  if (value > MAX_CUSTOM_MINUTES) return MAX_CUSTOM_MINUTES;
+  return Math.floor(value);
+}
+
+function sanitizePersistedCustomMinutes(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return clampCustomMinutes(value);
+  }
+  return DEFAULT_CUSTOM_MINUTES;
+}
+
+function getModeMinutes(modeId: FocusModeId, customMinutes: number): number {
+  return modeId === 'custom' ? clampCustomMinutes(customMinutes) : MODE_BY_ID[modeId].minutes;
+}
+
 function createDefaultState(): PersistedFocusState {
   return {
     modeId: 'focus25',
     lastFocusModeId: 'focus25',
+    customMinutes: DEFAULT_CUSTOM_MINUTES,
     remainingSeconds: MODE_BY_ID.focus25.minutes * 60,
     isRunning: false,
     endTimestamp: null,
@@ -166,6 +200,7 @@ function loadInitialState(): { state: PersistedFocusState; finishedOfflineNotice
     if (!raw) return { state: fallback, finishedOfflineNotice: null };
 
     const parsed = JSON.parse(raw) as Partial<PersistedFocusState>;
+    const customMinutes = sanitizePersistedCustomMinutes(parsed.customMinutes);
     const modeId: FocusModeId = isValidModeId(parsed.modeId) ? parsed.modeId : 'focus25';
     const lastFocusModeId: FocusModeId =
       isValidModeId(parsed.lastFocusModeId) && MODE_BY_ID[parsed.lastFocusModeId].isFocus
@@ -175,7 +210,8 @@ function loadInitialState(): { state: PersistedFocusState; finishedOfflineNotice
           : 'focus25';
 
     const mode = MODE_BY_ID[modeId];
-    const modeTotalSeconds = mode.minutes * 60;
+    const modeMinutes = getModeMinutes(modeId, customMinutes);
+    const modeTotalSeconds = modeMinutes * 60;
     const isSameDay = parsed.statsDate === today;
 
     let completedSessions =
@@ -215,9 +251,9 @@ function loadInitialState(): { state: PersistedFocusState; finishedOfflineNotice
           const endDateKey = getLocalDateKey(new Date(parsed.endTimestamp ?? Date.now()));
           if (endDateKey === today) {
             completedSessions += 1;
-            completedFocusMinutes += mode.minutes;
+            completedFocusMinutes += modeMinutes;
           }
-          finishedOfflineNotice = `Сесію «${mode.label} • ${mode.minutes} хв» завершено! Час на короткий відпочинок.`;
+          finishedOfflineNotice = `Сесію «${mode.label} • ${modeMinutes} хв» завершено! Час на короткий відпочинок.`;
         } else {
           finishedOfflineNotice = `Етап «${mode.label}» завершено! Готові повернутися до навчання?`;
         }
@@ -230,6 +266,7 @@ function loadInitialState(): { state: PersistedFocusState; finishedOfflineNotice
       state: {
         modeId,
         lastFocusModeId,
+        customMinutes,
         remainingSeconds,
         isRunning,
         endTimestamp,
@@ -270,9 +307,13 @@ export const FocusModePanel: React.FC = () => {
   }
 
   const [state, setState] = useState<PersistedFocusState>(() => initialLoadedRef.current!.state);
+  const [customMinutesInput, setCustomMinutesInput] = useState<string>(() =>
+    String(initialLoadedRef.current!.state.customMinutes)
+  );
   const [completionNotice, setCompletionNotice] = useState<string | null>(
     () => initialLoadedRef.current!.finishedOfflineNotice
   );
+  const prefersReducedMotion = useReducedMotion();
 
   const originalTitleRef = useRef<string | null>(null);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
@@ -280,7 +321,8 @@ export const FocusModePanel: React.FC = () => {
   stateRef.current = state;
 
   const activeMode = MODE_BY_ID[state.modeId];
-  const totalSeconds = activeMode.minutes * 60;
+  const activeModeMinutes = getModeMinutes(state.modeId, state.customMinutes);
+  const totalSeconds = activeModeMinutes * 60;
   const elapsedSeconds = Math.max(0, totalSeconds - state.remainingSeconds);
   const progressRatio = totalSeconds > 0 ? Math.min(1, elapsedSeconds / totalSeconds) : 0;
 
@@ -355,15 +397,15 @@ export const FocusModePanel: React.FC = () => {
       // Таймер досяг 00:00 — завершуємо поточний етап рівно один раз
       completedThisRun = true;
       const finishedMode = MODE_BY_ID[current.modeId];
+      const finishedMinutes = getModeMinutes(current.modeId, current.customMinutes);
       const baseSessions = current.statsDate === today ? current.completedSessions : 0;
       const baseMinutes = current.statsDate === today ? current.completedFocusMinutes : 0;
       const nextSessions = finishedMode.isFocus ? baseSessions + 1 : baseSessions;
-      const nextMinutes = finishedMode.isFocus
-        ? baseMinutes + finishedMode.minutes
-        : baseMinutes;
+      const nextMinutes = finishedMode.isFocus ? baseMinutes + finishedMinutes : baseMinutes;
 
       const nextModeId = getNextStageModeId(current.modeId, current.lastFocusModeId, nextSessions);
       const nextMode = MODE_BY_ID[nextModeId];
+      const nextModeMinutes = getModeMinutes(nextModeId, current.customMinutes);
 
       if (current.soundEnabled) {
         playFocusChime(!finishedMode.isFocus);
@@ -371,14 +413,14 @@ export const FocusModePanel: React.FC = () => {
 
       setCompletionNotice(
         finishedMode.isFocus
-          ? `Чудова робота! Завершено «${finishedMode.label} • ${finishedMode.minutes} хв». Наступний етап: ${nextMode.label} (${nextMode.minutes} хв).`
-          : `Перерву завершено! Наступний етап: ${nextMode.label} (${nextMode.minutes} хв).`
+          ? `Чудова робота! Завершено «${finishedMode.label} • ${finishedMinutes} хв». Наступний етап: ${nextMode.label} (${nextModeMinutes} хв).`
+          : `Перерву завершено! Наступний етап: ${nextMode.label} (${nextModeMinutes} хв).`
       );
 
       setState((prev) => ({
         ...prev,
         modeId: nextModeId,
-        remainingSeconds: nextMode.minutes * 60,
+        remainingSeconds: nextModeMinutes * 60,
         isRunning: false,
         endTimestamp: null,
         statsDate: today,
@@ -489,14 +531,68 @@ export const FocusModePanel: React.FC = () => {
   const handleSelectMode = (modeId: FocusModeId) => {
     const nextMode = MODE_BY_ID[modeId];
     setCompletionNotice(null);
+    if (modeId === 'custom') {
+      setCustomMinutesInput(String(state.customMinutes));
+    }
+    setState((prev) => {
+      const nextMinutes = getModeMinutes(modeId, prev.customMinutes);
+      return {
+        ...prev,
+        modeId,
+        lastFocusModeId: nextMode.isFocus ? modeId : prev.lastFocusModeId,
+        remainingSeconds: nextMinutes * 60,
+        isRunning: false,
+        endTimestamp: null,
+      };
+    });
+  };
+
+  const applyCustomMinutes = (rawValue: string) => {
+    const parsed = Number.parseInt(rawValue.trim(), 10);
+    const clamped = clampCustomMinutes(Number.isNaN(parsed) ? MIN_CUSTOM_MINUTES : parsed);
+    setCustomMinutesInput(String(clamped));
+    setCompletionNotice(null);
     setState((prev) => ({
       ...prev,
-      modeId,
-      lastFocusModeId: nextMode.isFocus ? modeId : prev.lastFocusModeId,
-      remainingSeconds: nextMode.minutes * 60,
-      isRunning: false,
-      endTimestamp: null,
+      customMinutes: clamped,
+      ...(prev.modeId === 'custom'
+        ? {
+            remainingSeconds: clamped * 60,
+            isRunning: false,
+            endTimestamp: null,
+          }
+        : {}),
     }));
+  };
+
+  const handleCustomMinutesInputChange = (rawValue: string) => {
+    setCustomMinutesInput(rawValue);
+    const trimmed = rawValue.trim();
+    if (trimmed === '') return;
+
+    const parsed = Number.parseInt(trimmed, 10);
+    if (Number.isNaN(parsed)) return;
+
+    if (parsed >= MIN_CUSTOM_MINUTES && parsed <= MAX_CUSTOM_MINUTES) {
+      setState((prev) => {
+        if (prev.isRunning) {
+          return {
+            ...prev,
+            customMinutes: parsed,
+          };
+        }
+        return {
+          ...prev,
+          customMinutes: parsed,
+          ...(prev.modeId === 'custom'
+            ? {
+                remainingSeconds: parsed * 60,
+                endTimestamp: null,
+              }
+            : {}),
+        };
+      });
+    }
   };
 
   const handleStart = () => {
@@ -504,7 +600,7 @@ export const FocusModePanel: React.FC = () => {
     setCompletionNotice(null);
     setState((prev) => {
       if (prev.isRunning) return prev;
-      const modeDuration = MODE_BY_ID[prev.modeId].minutes * 60;
+      const modeDuration = getModeMinutes(prev.modeId, prev.customMinutes) * 60;
       const secondsToRun = prev.remainingSeconds > 0 ? prev.remainingSeconds : modeDuration;
       return {
         ...prev,
@@ -535,7 +631,7 @@ export const FocusModePanel: React.FC = () => {
     setCompletionNotice(null);
     setState((prev) => ({
       ...prev,
-      remainingSeconds: MODE_BY_ID[prev.modeId].minutes * 60,
+      remainingSeconds: getModeMinutes(prev.modeId, prev.customMinutes) * 60,
       isRunning: false,
       endTimestamp: null,
     }));
@@ -549,11 +645,11 @@ export const FocusModePanel: React.FC = () => {
         prev.lastFocusModeId,
         prev.completedSessions
       );
-      const nextMode = MODE_BY_ID[nextModeId];
+      const nextMinutes = getModeMinutes(nextModeId, prev.customMinutes);
       return {
         ...prev,
         modeId: nextModeId,
-        remainingSeconds: nextMode.minutes * 60,
+        remainingSeconds: nextMinutes * 60,
         isRunning: false,
         endTimestamp: null,
       };
@@ -657,58 +753,128 @@ export const FocusModePanel: React.FC = () => {
       </div>
 
       {/* Адаптивна сітка перемикачів режимів (2 кнопки в ряд на смартфонах, 3 на планшетах/десктопі) */}
-      <div
-        className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 items-stretch"
-        role="group"
-        aria-label="Режими таймера концентрації"
-      >
-        {FOCUS_MODES.map((mode) => {
-          const isSelected = state.modeId === mode.id;
-          return (
-            <button
-              key={mode.id}
-              type="button"
-              aria-pressed={isSelected}
-              onClick={() => handleSelectMode(mode.id)}
-              className={`h-full w-full rounded-xl px-3 py-2.5 text-left border transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1.5 ${
-                isSelected
-                  ? mode.isFocus
-                    ? 'bg-forest text-white border-forest shadow-sm'
-                    : 'bg-gold-50 text-forest border-gold shadow-sm ring-1 ring-gold/40'
-                  : 'bg-offwhite text-slate-700 border-slate-200/90 hover:border-forest/35 hover:bg-white'
-              }`}
-            >
-              <span className="flex items-start justify-between gap-1.5 w-full">
-                <span className="font-heading font-bold text-xs sm:text-sm leading-snug break-words">
-                  {mode.label}
-                </span>
-                <span
-                  className={`text-[11px] sm:text-xs font-bold tabular-nums px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap ${
-                    isSelected
-                      ? mode.isFocus
-                        ? 'bg-gold/20 text-gold'
-                        : 'bg-forest text-gold'
-                      : 'bg-white text-forest border border-slate-200/80'
-                  }`}
-                >
-                  {mode.minutes} хв
-                </span>
-              </span>
+      <div className="space-y-3">
+        <div
+          className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5 items-stretch"
+          role="group"
+          aria-label="Режими таймера концентрації"
+        >
+          {FOCUS_MODES.map((mode) => {
+            const isSelected = state.modeId === mode.id;
+            const isCustom = mode.id === 'custom';
+            const displayMinutes = getModeMinutes(mode.id, state.customMinutes);
 
-              <span
-                className={`block w-full text-xs leading-snug ${
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => handleSelectMode(mode.id)}
+                className={`h-full w-full rounded-xl px-3 py-2.5 text-left border transition-all duration-200 active:scale-[0.98] cursor-pointer flex flex-col justify-between gap-1.5 ${
+                  isCustom ? 'col-span-2 sm:col-span-3' : ''
+                } ${
                   isSelected
                     ? mode.isFocus
-                      ? 'text-white/80'
-                      : 'text-slate-600'
-                    : 'text-slate-500'
+                      ? 'bg-forest text-white border-forest shadow-sm'
+                      : 'bg-gold-50 text-forest border-gold shadow-sm ring-1 ring-gold/40'
+                    : 'bg-offwhite text-slate-700 border-slate-200/90 hover:border-forest/35 hover:bg-white'
                 }`}
               >
-                {mode.description}
-              </span>
-            </button>
-          );
-        })}
+                <span className="flex items-start justify-between gap-1.5 w-full">
+                  <span className="inline-flex items-center gap-1.5 font-heading font-bold text-xs sm:text-sm leading-snug break-words">
+                    {isCustom && (
+                      <SlidersHorizontal
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isSelected ? 'text-gold' : 'text-gold-dark'
+                        }`}
+                      />
+                    )}
+                    <span>{mode.label}</span>
+                  </span>
+                  <span
+                    className={`text-[11px] sm:text-xs font-bold tabular-nums px-2 py-0.5 rounded-full shrink-0 whitespace-nowrap ${
+                      isSelected
+                        ? mode.isFocus
+                          ? 'bg-gold/20 text-gold'
+                          : 'bg-forest text-gold'
+                        : 'bg-white text-forest border border-slate-200/80'
+                    }`}
+                  >
+                    {displayMinutes} хв
+                  </span>
+                </span>
+
+                <span
+                  className={`block w-full text-xs leading-snug ${
+                    isSelected
+                      ? mode.isFocus
+                        ? 'text-white/80'
+                        : 'text-slate-600'
+                      : 'text-slate-500'
+                  }`}
+                >
+                  {mode.description}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Рядок налаштування власного часу (плавно з'являється, коли обрано «Свій час») */}
+        <AnimatePresence initial={false}>
+          {state.modeId === 'custom' && (
+            <motion.div
+              key="custom-duration-row"
+              initial={prefersReducedMotion ? { opacity: 1 } : { opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
+              transition={{ duration: 0.22, ease: GENTLE_EASE }}
+              className="overflow-hidden"
+            >
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  applyCustomMinutes(customMinutesInput);
+                }}
+                className="rounded-xl border border-forest/20 bg-forest-50/75 px-3.5 py-3 sm:px-4 flex flex-wrap items-center justify-between gap-3"
+              >
+                <label
+                  htmlFor="focus-custom-minutes"
+                  className="text-xs sm:text-sm font-semibold text-forest flex items-center gap-2"
+                >
+                  <SlidersHorizontal className="w-4 h-4 text-gold-dark shrink-0" />
+                  <span>Власний інтервал (1–180 хв):</span>
+                </label>
+
+                <div className="flex items-center gap-2 ml-auto">
+                  <div className="relative flex items-center">
+                    <input
+                      id="focus-custom-minutes"
+                      type="number"
+                      min={MIN_CUSTOM_MINUTES}
+                      max={MAX_CUSTOM_MINUTES}
+                      inputMode="numeric"
+                      value={customMinutesInput}
+                      onChange={(e) => handleCustomMinutesInputChange(e.target.value)}
+                      onBlur={() => applyCustomMinutes(customMinutesInput)}
+                      className="w-24 bg-white border border-slate-300 focus:border-forest focus:ring-2 focus:ring-forest/15 rounded-lg pl-3 pr-8 py-1.5 text-sm font-bold text-forest tabular-nums outline-none transition"
+                    />
+                    <span className="pointer-events-none absolute right-2.5 text-xs font-medium text-slate-400">
+                      хв
+                    </span>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="px-3.5 py-1.5 rounded-lg bg-forest hover:bg-forest-light text-white text-xs sm:text-sm font-heading font-bold shadow-xs transition-all duration-200 active:scale-95 cursor-pointer whitespace-nowrap"
+                  >
+                    Встановити
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* Сповіщення про завершення етапу */}
@@ -756,7 +922,7 @@ export const FocusModePanel: React.FC = () => {
               <Flame className="w-3.5 h-3.5 text-gold-dark shrink-0" />
             )}
             <span>
-              {activeMode.label} • {activeMode.minutes} хв
+              {activeMode.label} • {activeModeMinutes} хв
             </span>
           </span>
 
@@ -829,7 +995,7 @@ export const FocusModePanel: React.FC = () => {
             <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 tabular-nums">
               <span>Прогрес: {Math.round(progressRatio * 100)}%</span>
               <span>
-                {activeMode.label} • {activeMode.minutes} хв
+                {activeMode.label} • {activeModeMinutes} хв
               </span>
             </div>
           </div>

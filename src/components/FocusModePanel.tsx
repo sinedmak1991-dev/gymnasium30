@@ -12,11 +12,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Sun,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
-import { playFocusChime, primeFocusAudio } from '../utils/focusChime';
 import { GENTLE_EASE } from './Reveal';
 
 type FocusModeId =
@@ -37,6 +34,12 @@ interface FocusModeConfig {
   isFocus: boolean;
 }
 
+interface CompletionNotice {
+  kind: 'focus' | 'break';
+  headline: string;
+  detail: string;
+}
+
 interface PersistedFocusState {
   modeId: FocusModeId;
   lastFocusModeId: FocusModeId;
@@ -46,7 +49,6 @@ interface PersistedFocusState {
   endTimestamp: number | null;
   taskText: string;
   taskCompleted: boolean;
-  soundEnabled: boolean;
   keepScreenAwake: boolean;
   statsDate: string;
   completedSessions: number;
@@ -169,6 +171,16 @@ function getModeMinutes(modeId: FocusModeId, customMinutes: number): number {
   return modeId === 'custom' ? clampCustomMinutes(customMinutes) : MODE_BY_ID[modeId].minutes;
 }
 
+function triggerGentleVibration(): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([200, 100, 200]);
+    }
+  } catch {
+    // Безпечний фолбек для браузерів без підтримки вібрації
+  }
+}
+
 function createDefaultState(): PersistedFocusState {
   return {
     modeId: 'focus25',
@@ -179,7 +191,6 @@ function createDefaultState(): PersistedFocusState {
     endTimestamp: null,
     taskText: '',
     taskCompleted: false,
-    soundEnabled: true,
     keepScreenAwake: true,
     statsDate: getLocalDateKey(),
     completedSessions: 0,
@@ -187,7 +198,10 @@ function createDefaultState(): PersistedFocusState {
   };
 }
 
-function loadInitialState(): { state: PersistedFocusState; finishedOfflineNotice: string | null } {
+function loadInitialState(): {
+  state: PersistedFocusState;
+  finishedOfflineNotice: CompletionNotice | null;
+} {
   const today = getLocalDateKey();
   const fallback = createDefaultState();
 
@@ -236,7 +250,7 @@ function loadInitialState(): { state: PersistedFocusState; finishedOfflineNotice
       typeof parsed.endTimestamp === 'number' && Number.isFinite(parsed.endTimestamp)
         ? parsed.endTimestamp
         : null;
-    let finishedOfflineNotice: string | null = null;
+    let finishedOfflineNotice: CompletionNotice | null = null;
 
     if (isRunning && endTimestamp !== null) {
       const diffSeconds = Math.ceil((endTimestamp - Date.now()) / 1000);
@@ -253,9 +267,17 @@ function loadInitialState(): { state: PersistedFocusState; finishedOfflineNotice
             completedSessions += 1;
             completedFocusMinutes += modeMinutes;
           }
-          finishedOfflineNotice = `Сесію «${mode.label} • ${modeMinutes} хв» завершено! Час на короткий відпочинок.`;
+          finishedOfflineNotice = {
+            kind: 'focus',
+            headline: 'Сесію завершено! Час зробити перерву',
+            detail: `Завершено «${mode.label} • ${modeMinutes} хв».`,
+          };
         } else {
-          finishedOfflineNotice = `Етап «${mode.label}» завершено! Готові повернутися до навчання?`;
+          finishedOfflineNotice = {
+            kind: 'break',
+            headline: 'Перерва закінчилася — готові до роботи',
+            detail: `Етап «${mode.label}» завершено.`,
+          };
         }
       }
     } else if (isRunning && endTimestamp === null) {
@@ -272,7 +294,6 @@ function loadInitialState(): { state: PersistedFocusState; finishedOfflineNotice
         endTimestamp,
         taskText: typeof parsed.taskText === 'string' ? parsed.taskText : '',
         taskCompleted: Boolean(parsed.taskCompleted),
-        soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
         keepScreenAwake:
           typeof parsed.keepScreenAwake === 'boolean' ? parsed.keepScreenAwake : true,
         statsDate: today,
@@ -310,7 +331,7 @@ export const FocusModePanel: React.FC = () => {
   const [customMinutesInput, setCustomMinutesInput] = useState<string>(() =>
     String(initialLoadedRef.current!.state.customMinutes)
   );
-  const [completionNotice, setCompletionNotice] = useState<string | null>(
+  const [completionNotice, setCompletionNotice] = useState<CompletionNotice | null>(
     () => initialLoadedRef.current!.finishedOfflineNotice
   );
   const prefersReducedMotion = useReducedMotion();
@@ -407,14 +428,20 @@ export const FocusModePanel: React.FC = () => {
       const nextMode = MODE_BY_ID[nextModeId];
       const nextModeMinutes = getModeMinutes(nextModeId, current.customMinutes);
 
-      if (current.soundEnabled) {
-        playFocusChime(!finishedMode.isFocus);
-      }
+      triggerGentleVibration();
 
       setCompletionNotice(
         finishedMode.isFocus
-          ? `Чудова робота! Завершено «${finishedMode.label} • ${finishedMinutes} хв». Наступний етап: ${nextMode.label} (${nextModeMinutes} хв).`
-          : `Перерву завершено! Наступний етап: ${nextMode.label} (${nextModeMinutes} хв).`
+          ? {
+              kind: 'focus',
+              headline: 'Сесію завершено! Час зробити перерву',
+              detail: `Завершено «${finishedMode.label} • ${finishedMinutes} хв». Наступний етап: ${nextMode.label} (${nextModeMinutes} хв).`,
+            }
+          : {
+              kind: 'break',
+              headline: 'Перерва закінчилася — готові до роботи',
+              detail: `Наступний етап: ${nextMode.label} (${nextModeMinutes} хв).`,
+            }
       );
 
       setState((prev) => ({
@@ -596,7 +623,6 @@ export const FocusModePanel: React.FC = () => {
   };
 
   const handleStart = () => {
-    primeFocusAudio();
     setCompletionNotice(null);
     setState((prev) => {
       if (prev.isRunning) return prev;
@@ -656,18 +682,6 @@ export const FocusModePanel: React.FC = () => {
     });
   };
 
-  const handleToggleSound = () => {
-    setState((prev) => {
-      const nextEnabled = !prev.soundEnabled;
-      if (nextEnabled) {
-        primeFocusAudio();
-      }
-      return {
-        ...prev,
-        soundEnabled: nextEnabled,
-      };
-    });
-  };
 
   const handleToggleKeepScreenAwake = () => {
     setState((prev) => ({
@@ -695,7 +709,7 @@ export const FocusModePanel: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Верхній рядок: заголовок і перемикач звуку */}
+      {/* Верхній рядок: заголовок і налаштування активного екрана */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="font-heading font-bold text-xl text-forest">
@@ -707,49 +721,24 @@ export const FocusModePanel: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleToggleKeepScreenAwake}
-            aria-pressed={state.keepScreenAwake}
-            title="Утримувати екран увімкненим під час відліку таймера"
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold border transition-all duration-200 active:scale-95 cursor-pointer shrink-0 ${
-              state.keepScreenAwake
-                ? 'bg-forest-50 text-forest border-forest/25 hover:border-forest/45'
-                : 'bg-offwhite text-slate-500 border-slate-200 hover:border-slate-300'
+        <button
+          type="button"
+          onClick={handleToggleKeepScreenAwake}
+          aria-pressed={state.keepScreenAwake}
+          title="Утримувати екран увімкненим під час відліку таймера"
+          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold border transition-all duration-200 active:scale-95 cursor-pointer shrink-0 ${
+            state.keepScreenAwake
+              ? 'bg-forest-50 text-forest border-forest/25 hover:border-forest/45'
+              : 'bg-offwhite text-slate-500 border-slate-200 hover:border-slate-300'
+          }`}
+        >
+          <Sun
+            className={`w-3.5 h-3.5 shrink-0 ${
+              state.keepScreenAwake ? 'text-gold-dark' : 'text-slate-400'
             }`}
-          >
-            <Sun
-              className={`w-3.5 h-3.5 shrink-0 ${
-                state.keepScreenAwake ? 'text-gold-dark' : 'text-slate-400'
-              }`}
-            />
-            <span>Не вимикати екран</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleToggleSound}
-            aria-pressed={state.soundEnabled}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold border transition-all duration-200 active:scale-95 cursor-pointer shrink-0 ${
-              state.soundEnabled
-                ? 'bg-forest-50 text-forest border-forest/25 hover:border-forest/45'
-                : 'bg-offwhite text-slate-500 border-slate-200 hover:border-slate-300'
-            }`}
-          >
-            {state.soundEnabled ? (
-              <>
-                <Volume2 className="w-3.5 h-3.5 text-gold-dark shrink-0" />
-                <span>Звук увімкнено</span>
-              </>
-            ) : (
-              <>
-                <VolumeX className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>Звук вимкнено</span>
-              </>
-            )}
-          </button>
-        </div>
+          />
+          <span>Не вимикати екран</span>
+        </button>
       </div>
 
       {/* Адаптивна сітка перемикачів режимів (2 кнопки в ряд на смартфонах, 3 на планшетах/десктопі) */}
@@ -877,37 +866,74 @@ export const FocusModePanel: React.FC = () => {
         </AnimatePresence>
       </div>
 
-      {/* Сповіщення про завершення етапу */}
-      {completionNotice && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="rounded-xl border border-gold/50 bg-gold-50/90 px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-forest"
-        >
-          <div className="flex items-center gap-2.5">
-            <Sparkles className="w-4 h-4 text-gold-dark shrink-0" />
-            <span className="font-medium">{completionNotice}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setCompletionNotice(null)}
-            aria-label="Закрити сповіщення"
-            className="w-6 h-6 rounded-md text-slate-500 hover:text-forest hover:bg-white/70 flex items-center justify-center shrink-0 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Основна картка циферблату та керування */}
+      {/* Основна картка циферблату та керування з виразним візуальним виділенням при завершенні */}
       <div
-        className={`rounded-2xl border p-5 sm:p-7 transition-colors duration-300 ${
-          isBreakMode
-            ? 'bg-gradient-to-br from-gold-50/75 via-white to-amber-50/50 border-gold/45'
-            : 'bg-gradient-to-br from-forest-50/70 via-white to-offwhite border-forest/15'
+        className={`relative rounded-2xl border p-5 sm:p-7 transition-all duration-300 ${
+          completionNotice
+            ? completionNotice.kind === 'focus'
+              ? 'bg-gradient-to-br from-gold-50 via-white to-amber-50/70 border-gold ring-2 ring-gold/30 shadow-md'
+              : 'bg-gradient-to-br from-forest-50 via-white to-emerald-50/60 border-forest/60 ring-2 ring-forest/20 shadow-md'
+            : isBreakMode
+              ? 'bg-gradient-to-br from-gold-50/75 via-white to-amber-50/50 border-gold/45'
+              : 'bg-gradient-to-br from-forest-50/70 via-white to-offwhite border-forest/15'
         }`}
       >
-        <div className="flex flex-col items-center text-center">
+        {/* М'яка пульсуюча золота або смарагдова рамка при завершенні сесії */}
+        {completionNotice && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute -inset-[2px] rounded-2xl border-2 ${
+              prefersReducedMotion ? '' : 'animate-pulse'
+            } ${
+              completionNotice.kind === 'focus'
+                ? 'border-gold shadow-[0_0_24px_rgba(197,155,59,0.38)]'
+                : 'border-emerald-700 shadow-[0_0_24px_rgba(22,58,46,0.28)]'
+            }`}
+          />
+        )}
+
+        <div className="relative flex flex-col items-center text-center">
+          {/* Чіткий бейдж та повідомлення про завершення сесії */}
+          {completionNotice && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`w-full max-w-lg mb-5 rounded-xl border px-3.5 py-3 flex items-start justify-between gap-3 text-left shadow-xs ${
+                completionNotice.kind === 'focus'
+                  ? 'bg-gold-50/95 border-gold/70 text-forest'
+                  : 'bg-forest-50/95 border-forest/30 text-forest'
+              }`}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <span
+                  className={`mt-0.5 w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+                    completionNotice.kind === 'focus'
+                      ? 'bg-gold/25 text-gold-dark'
+                      : 'bg-forest text-gold'
+                  }`}
+                >
+                  <Sparkles className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="font-heading font-extrabold text-sm sm:text-base leading-snug text-forest">
+                    {completionNotice.headline}
+                  </p>
+                  <p className="text-xs text-slate-600 mt-0.5 leading-snug">
+                    {completionNotice.detail}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompletionNotice(null)}
+                aria-label="Закрити сповіщення"
+                className="w-6 h-6 rounded-md text-slate-500 hover:text-forest hover:bg-white/80 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Бейдж поточного етапу */}
           <span
             className={`inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider px-3 py-1 rounded-full border mb-4 ${

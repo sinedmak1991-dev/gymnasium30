@@ -781,12 +781,23 @@ export const FocusModePanel: React.FC = () => {
 
       {/* Поле поточного завдання */}
       <div className="rounded-2xl border border-slate-200/85 bg-offwhite p-4 sm:p-5 space-y-2.5">
-        <label
-          htmlFor="focus-current-task"
-          className="block font-heading font-bold text-sm text-forest"
-        >
-          Над чим працюю зараз:
-        </label>
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor="focus-current-task"
+            className="block font-heading font-bold text-sm text-forest"
+          >
+            Над чим працюю зараз:
+          </label>
+          {state.taskText.trim() !== '' && (
+            <span
+              className={`text-[11px] font-semibold ${
+                state.taskCompleted ? 'text-emerald-700' : 'text-slate-400'
+              }`}
+            >
+              {state.taskCompleted ? 'Виконано' : 'Збережено автоматично'}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-2.5">
           <div className="relative flex-1 min-w-0">
             <input
@@ -797,9 +808,15 @@ export const FocusModePanel: React.FC = () => {
                 setState((prev) => ({
                   ...prev,
                   taskText: e.target.value,
-                  taskCompleted: e.target.value.trim() === '' ? false : prev.taskCompleted,
+                  taskCompleted: false,
                 }))
               }
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                }
+              }}
               placeholder="Наприклад: читання з української літератури (с. 42–45)"
               className={`w-full bg-white border border-slate-300 focus:border-forest focus:ring-2 focus:ring-forest/15 rounded-xl pl-3.5 pr-9 py-2.5 text-sm sm:text-base outline-none transition ${
                 state.taskCompleted && state.taskText.trim() !== ''
@@ -824,7 +841,9 @@ export const FocusModePanel: React.FC = () => {
             type="button"
             role="checkbox"
             aria-checked={state.taskCompleted}
-            aria-label="Позначити завдання як виконане"
+            aria-label={
+              state.taskCompleted ? 'Зняти позначку виконання' : 'Позначити як виконане'
+            }
             title={state.taskCompleted ? 'Зняти позначку виконання' : 'Позначити як виконане'}
             disabled={state.taskText.trim() === ''}
             onClick={() =>
@@ -833,15 +852,26 @@ export const FocusModePanel: React.FC = () => {
                 taskCompleted: !prev.taskCompleted,
               }))
             }
-            className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 transition-all duration-200 ${
+            className={`group w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 transition-all duration-200 ${
               state.taskText.trim() === ''
                 ? 'bg-slate-100 border-slate-200 text-slate-300 cursor-not-allowed'
                 : state.taskCompleted
                   ? 'bg-emerald-600 border-emerald-600 text-white shadow-sm cursor-pointer active:scale-95'
-                  : 'bg-white border-slate-300 text-slate-400 hover:border-forest hover:text-forest cursor-pointer active:scale-95'
+                  : 'bg-white border-slate-300 text-slate-300 hover:border-forest hover:bg-forest-50/50 cursor-pointer active:scale-95'
             }`}
           >
-            <Check className="w-5 h-5" />
+            {state.taskCompleted && state.taskText.trim() !== '' ? (
+              <Check className="w-5 h-5 stroke-[2.5]" />
+            ) : (
+              <span
+                aria-hidden="true"
+                className={`w-4 h-4 rounded-[4px] border-2 transition-colors ${
+                  state.taskText.trim() === ''
+                    ? 'border-slate-300'
+                    : 'border-slate-300 group-hover:border-forest'
+                }`}
+              />
+            )}
           </button>
         </div>
       </div>

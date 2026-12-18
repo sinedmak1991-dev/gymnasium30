@@ -15,7 +15,7 @@ const INITIAL_VISIBLE_DOCS = 6;
 const DOC_FILTERS: { id: DocumentCategory; label: string }[] = [
   { id: 'all', label: 'Усі документи' },
   { id: 'statute', label: 'Установчі та освітні' },
-  { id: 'finance', label: 'Фінанси та кошторис' },
+  { id: 'finance', label: 'Фінанси та звітність' },
   { id: 'hr', label: 'Кадри, прийом та територія' },
 ];
 
